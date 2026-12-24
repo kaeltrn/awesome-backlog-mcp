@@ -20,17 +20,15 @@ function createBacklogClient() {
         baseURL: `https://${host}/api/v2`,
         timeout: 30000,
         adapter: "http", // Force Node.js http adapter — avoids "fetch failed" in axios 1.7+
+        maxRedirects: 0, // The API never redirects; following one would hand the key to another server
         httpAgent: new http.Agent({ keepAlive: true }),
         httpsAgent: new https.Agent({ keepAlive: true }),
         headers: {
             "Content-Type": "application/json",
             Accept: "application/json",
+            // Backlog also accepts the key as a URL parameter, but URLs end up in access logs
+            "Backlog-API-Key": apiKey,
         },
-    });
-    // Inject API key on every request
-    client.interceptors.request.use((config) => {
-        config.params = { ...config.params, apiKey };
-        return config;
     });
     return client;
 }

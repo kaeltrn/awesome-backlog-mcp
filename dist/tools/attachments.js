@@ -4,6 +4,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { apiDownload, apiGet, apiPath, backlogClient } from "../services/backlog-client.js";
+import { looksLikeCredentialFile } from "../utils/credential-file-guard.js";
 import { apiErrorResult, errorResult } from "../utils/error-handler.js";
 import { formatDateTime, formatSize, jsonOutput, textResult } from "../utils/formatters.js";
 import { ResponseFormat } from "../types.js";
@@ -144,6 +145,10 @@ Returns: attachment ID and file name (use the ID in issue create/update calls)`,
             const stats = fs.statSync(file_path, { throwIfNoEntry: false });
             if (!stats?.isFile()) {
                 return errorResult(`Error: File not found: ${file_path}`);
+            }
+            if (looksLikeCredentialFile(file_path)) {
+                return errorResult(`Error: Not uploaded, because this looks like a credential file and everyone in the project could read it: ${file_path}. ` +
+                    `If it really has to be shared, the user can attach it in Backlog.`);
             }
             if (stats.size === 0) {
                 return errorResult(`Error: The file is empty, and Backlog does not accept empty files: ${file_path}`);

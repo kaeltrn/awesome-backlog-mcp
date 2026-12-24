@@ -64,6 +64,21 @@ export function formatIssueDetails(issue: BacklogIssue): string[] {
   return lines;
 }
 
+/** Two lines per issue, with everything needed to sort, group or add up a list without opening each issue. */
+export function formatIssueListItem(issue: BacklogIssue): string {
+  const hasHours = issue.estimatedHours !== null || issue.actualHours !== null;
+  const details = [
+    `Status: **${issue.status.name}**`,
+    `Type: ${issue.issueType.name}`,
+    `Priority: ${issue.priority.name}`,
+    `Assignee: ${issue.assignee?.name ?? "—"}`,
+    `Due: ${formatDate(issue.dueDate)}`,
+    issue.milestone.length > 0 ? `Milestone: ${issue.milestone.map((m) => m.name).join(", ")}` : undefined,
+    hasHours ? `Hours: ${issue.actualHours ?? 0} spent, ${issue.estimatedHours ?? "none"} estimated` : undefined,
+  ];
+  return `### [${issue.issueKey}] ${issue.summary}\n${details.filter(Boolean).join(" | ")}`;
+}
+
 /** The description goes last so that a long one cannot push the other fields out of the response. */
 export function formatIssue(issue: BacklogIssue, descriptionOffset = 0): string {
   const details = [`## [${issue.issueKey}] ${issue.summary}`, "", ...formatIssueDetails(issue)].join("\n");

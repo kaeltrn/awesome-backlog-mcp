@@ -84,6 +84,11 @@ export function formatSize(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+/** The calendar day where this server runs, as YYYY-MM-DD. */
+export function localDate(date = new Date()): string {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+}
+
 export function formatDate(dateStr: string | null | undefined): string {
   if (!dateStr) return "—";
   // Start/due dates are midnight UTC; local formatting would show the day before anywhere west of UTC

@@ -4,6 +4,7 @@
     "GET /space": [],
     "GET /users/myself": [],
     "GET /users/:userId": [],
+    "GET /users/:userId/activities": ["activityTypeId[]","minId","maxId","count","order"],
     "GET /users": [],
     "GET /projects/:projectIdOrKey/users": ["excludeGroupMembers"],
     "GET /projects": ["archived","all"],

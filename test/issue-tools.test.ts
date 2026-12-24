@@ -74,10 +74,13 @@ test("custom fields accept values, lists, items as read from an issue, and null"
 });
 
 test("custom field values that cannot be sent are refused", async () => {
-  for (const field of [{ id: 12, value: { name: "Major" } }, { id: 12 }]) {
+  for (const [field, expected] of [
+    [{ id: 12, value: { name: "Major" } }, /Custom field 12: unsupported value/],
+    [{ id: 12 }, /custom_fields\[0\]\.value/],
+  ] as const) {
     const { text, isError, requests } = await harness.call("backlog_update_issue", { ...KEY, custom_fields: [field] });
     assert.equal(isError, true);
-    assert.match(text, /Custom field 12: unsupported value/);
+    assert.match(text, expected);
     assert.equal(requests.length, 0);
   }
 });

@@ -157,6 +157,7 @@ export const defaultReplies: Array<[method: string, path: RegExp, body: unknown]
   ["GET", /^\/space$/, space],
   ["POST", /^\/space\/attachment$/, { id: 9, name: "screen.png", size: 2048 }],
   ["GET", /^\/users\/(myself|\d+)$/, user()],
+  ["GET", /^\/users\/\d+\/activities$/, [activity]],
   ["GET", /^(\/projects\/[^/]+)?\/users$/, [user()]],
   ["GET", /^\/projects$/, [project()]],
   ["GET", /^\/projects\/[^/]+$/, project()],

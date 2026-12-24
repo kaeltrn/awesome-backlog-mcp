@@ -4,8 +4,9 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for the
 
 ## Features
 
-- **29 tools** carefully designed for AI tool-selection accuracy
+- **31 tools** carefully designed for AI tool-selection accuracy
 - Covers the full Backlog workflow: issues, comments, wikis, git, notifications
+- Reports in one call: issues by status, assignee and milestone, overdue issues, hours
 - Smart `preview` mode before applying status changes — AI confirms assignee and fields with you first
 - Custom fields, subtasks, attachments and user notifications on issue create/update
 - Unknown arguments are rejected, so a mistyped option is never silently ignored
@@ -103,11 +104,13 @@ Restart Claude Desktop after saving.
 | `backlog_get_projects` | List all projects or get a single project |
 | `backlog_get_project_config` | Get all project config in one call: project ID, statuses, issue types, priorities, categories, versions, custom fields |
 | `backlog_get_project_activities` | Get the recent activity log of a project |
+| `backlog_get_user_activities` | Get what one person did across all projects, e.g. for a daily report |
 
 ### Issues
 | Tool | Description |
 |---|---|
-| `backlog_search_issues` | Search and filter issues with rich criteria |
+| `backlog_search_issues` | Search and filter issues, including "mine", "unassigned" and "not closed" |
+| `backlog_get_issue_report` | Get totals for a project: status, workload, milestones, overdue issues, hours |
 | `backlog_get_issue` | Get full details of a single issue |
 | `backlog_create_issue` | Create a new issue |
 | `backlog_update_issue` | Update an issue (with preview/confirm flow for status changes) |
@@ -159,6 +162,16 @@ Restart Claude Desktop after saving.
 Find all open issues assigned to me in the MYPROJ project
 ```
 
+### Write a weekly or daily report
+
+```
+Give me a weekly report for MYPROJ: progress by milestone, who is overloaded, what is overdue
+```
+
+```
+What did I do today? Write my daily report
+```
+
 ### Create an issue with custom fields
 
 ```
@@ -176,6 +189,20 @@ When you ask Claude to change an issue's status, it will:
 
 ```
 What issue types and statuses are available in the MYPROJ project?
+```
+
+## Security
+
+- The API key is sent only to your Backlog host, in a request header, and never appears in tool output.
+- Files that look like credentials (`.env`, SSH and cloud credentials, private keys) are not uploaded.
+- To keep the AI from deleting anything, deny the delete tools in your MCP client. In Claude Code, add this to `settings.json`:
+
+```json
+{
+  "permissions": {
+    "deny": ["mcp__backlog__backlog_delete_issue", "mcp__backlog__backlog_delete_comment"]
+  }
+}
 ```
 
 ## Development

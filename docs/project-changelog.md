@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.2.0 — 2026-12-24
+
+### Security
+
+- **High** — Updated zod to version 4 (CVE-2023-54404). With this, no known vulnerability is left in the dependencies. Minimum versions in `package.json` now exclude the vulnerable releases.
+- **Medium** — The API key is sent in the `Backlog-API-Key` header, as Backlog recommends, instead of the URL, where it could end up in access logs. Redirects are not followed, so the key cannot reach another server.
+- **Medium** — Files that look like credentials (`.env`, SSH and cloud credentials, private keys) are not uploaded. A text in an issue could otherwise talk the AI into publishing them.
+- The personal Claude Code settings file is no longer part of the repository. It allowed commands such as `git push` for everyone who cloned it.
+
+### Added
+
+- `backlog_get_issue_report`: issues by status, assignee and milestone, overdue issues, hours spent and estimated, in one call.
+- `backlog_get_user_activities`: what one person did across all projects, e.g. for a daily report.
+- `backlog_search_issues`: `assignee` ("me" or "unassigned") and `exclude_closed`, which also works with custom statuses.
+
+### Changed
+
+- Issue lists show type, milestone and hours.
+- Activities show which fields were changed, and the key of deleted issues.
+
 ## 1.1.4 — 2026-12-24
 
 ### Security

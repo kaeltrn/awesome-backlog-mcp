@@ -18,6 +18,8 @@ export declare const ID_PAGING_HINT = "Use a smaller 'count', or continue with '
 /** Single-line version of a text, for previews inside lists. */
 export declare function shorten(text: string, maxLength: number): string;
 export declare function formatSize(bytes: number): string;
+/** The calendar day where this server runs, as YYYY-MM-DD. */
+export declare function localDate(date?: Date): string;
 export declare function formatDate(dateStr: string | null | undefined): string;
 export declare function formatDateTime(dateStr: string | null | undefined): string;
 //# sourceMappingURL=formatters.d.ts.map

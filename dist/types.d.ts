@@ -219,8 +219,10 @@ export interface BacklogActivity {
             id: number;
             content: string;
         };
+        name?: string;
         changes?: Array<{
             field: string;
+            field_text?: string;
             new_value: string;
             old_value: string;
             type: string;

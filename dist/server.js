@@ -4,6 +4,8 @@ import { registerSpaceTools } from "./tools/space.js";
 import { registerUserTools } from "./tools/users.js";
 import { registerProjectTools } from "./tools/projects.js";
 import { registerIssueTools } from "./tools/issues.js";
+import { registerIssueReportTools } from "./tools/issue-report.js";
+import { registerActivityTools } from "./tools/activities.js";
 import { registerCommentTools } from "./tools/comments.js";
 import { registerWikiTools } from "./tools/wikis.js";
 import { registerGitTools } from "./tools/git.js";
@@ -18,6 +20,8 @@ export function createBacklogMcpServer() {
     registerUserTools(server);
     registerProjectTools(server);
     registerIssueTools(server);
+    registerIssueReportTools(server);
+    registerActivityTools(server);
     registerCommentTools(server);
     registerWikiTools(server);
     registerGitTools(server);

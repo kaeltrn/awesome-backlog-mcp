@@ -1,18 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { apiGet, apiPath } from "../services/backlog-client.js";
-import { ACTIVITY_TYPE_LABELS } from "../utils/activity-type-labels.js";
 import { apiErrorResult, handleApiError } from "../utils/error-handler.js";
-import {
-  formatDateTime,
-  ID_PAGING_HINT,
-  jsonOutput,
-  nextPageNotice,
-  truncateIfNeeded,
-} from "../utils/formatters.js";
+import { jsonOutput, truncateIfNeeded } from "../utils/formatters.js";
 import {
   ResponseFormat,
-  type BacklogActivity,
   type BacklogCategory,
   type BacklogCustomField,
   type BacklogIssueType,
@@ -228,144 +220,6 @@ Returns: { project, statuses, priorities, resolutions, issueTypes, categories, v
           content: [
             { type: "text", text: truncateIfNeeded(lines.join("\n"), "The remaining milestones are only visible in Backlog.") },
           ],
-        };
-      } catch (error) {
-        return apiErrorResult(error);
-      }
-    }
-  );
-
-  server.registerTool(
-    "backlog_get_project_activities",
-    {
-      title: "Get Backlog Project Activities",
-      description: `Returns the recent activity log for a project — issues created/updated, comments, PRs, wiki changes, etc.
-
-Useful for standup summaries, sprint retrospectives, and monitoring project health.
-
-Activity type IDs:
-  1=Issue created, 2=Issue updated, 3=Issue commented, 4=Issue deleted
-  5=Wiki created, 6=Wiki updated, 7=Wiki deleted
-  12=Git pushed, 13=Git repository created
-  14=Issue bulk-updated, 15=Project joined, 16=Project left
-  18=PR created, 19=PR updated, 20=PR commented, 21=PR deleted
-  22=Milestone created, 23=Milestone updated, 24=Milestone deleted
-  36=Document created, 39=Document updated, 40=Document commented
-  47=Issues bulk-created, 50=Related issue added, 51=Related issue removed
-
-Args:
-  - project_key (required): Project key string (e.g., "MYPROJ") or numeric project ID
-  - activity_type_id (optional): Filter by activity type ID(s) — single number or array
-  - count (optional): Max results to return (1-100, default 20)
-  - min_id (optional): Return activities with ID greater than this (pagination forward)
-  - max_id (optional): Return activities with ID less than this (pagination backward)
-  - order (optional): "asc" or "desc" (default "desc" = newest first)
-  - response_format: 'markdown' (default) or 'json'`,
-      inputSchema: z.strictObject({
-        project_key: z
-          .string()
-          .describe("Project key string (e.g., 'MYPROJ') or numeric project ID"),
-        activity_type_id: z
-          .union([z.number().int().positive(), z.array(z.number().int().positive())])
-          .optional()
-          .describe("Filter by activity type ID(s). See description for type codes."),
-        count: z
-          .number()
-          .int()
-          .min(1)
-          .max(100)
-          .default(20)
-          .describe("Max results to return (1-100, default 20)"),
-        min_id: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("Return activities with ID greater than this (pagination: get newer)"),
-        max_id: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("Return activities with ID less than this (pagination: get older)"),
-        order: z
-          .enum(["asc", "desc"])
-          .default("desc")
-          .describe("Sort order: 'desc' (newest first, default) or 'asc'"),
-        response_format: z
-          .nativeEnum(ResponseFormat)
-          .default(ResponseFormat.MARKDOWN)
-          .describe("Output format: 'markdown' or 'json'"),
-      }),
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
-    },
-    async ({ project_key, activity_type_id, count, min_id, max_id, order, response_format }) => {
-      try {
-        const params: Record<string, unknown> = { count, order };
-        if (min_id !== undefined) params["minId"] = min_id;
-        if (max_id !== undefined) params["maxId"] = max_id;
-
-        const typeIds = Array.isArray(activity_type_id)
-          ? activity_type_id
-          : activity_type_id !== undefined
-          ? [activity_type_id]
-          : undefined;
-        typeIds?.forEach((id, i) => { params[`activityTypeId[${i}]`] = id; });
-
-        const activities = await apiGet<BacklogActivity[]>(
-          apiPath`/projects/${project_key}/activities`,
-          params
-        );
-
-        if (response_format === ResponseFormat.JSON) {
-          return { content: [{ type: "text", text: jsonOutput(activities, ID_PAGING_HINT) }] };
-        }
-
-        if (activities.length === 0) {
-          return {
-            content: [{ type: "text", text: "No activities found for this project." }],
-          };
-        }
-
-        const lines = [`# Project Activities: ${project_key} (${activities.length} returned)`, ""];
-
-        for (const a of activities) {
-          const typeLabel = ACTIVITY_TYPE_LABELS[a.type] ?? `Type ${a.type}`;
-          const content = a.content;
-          let detail = "";
-
-          if (content.summary) {
-            // project_key may be a numeric ID, which would not form a valid issue key
-            const reference = content.key_id
-              ? `[${a.project.projectKey}-${content.key_id}] `
-              : content.number
-              ? `#${content.number} `
-              : "";
-            detail = `${reference}${content.summary}`;
-          } else if (content.name) {
-            detail = String(content.name);
-          }
-
-          if (content.comment?.content) {
-            detail += detail ? ` — "${content.comment.content.slice(0, 80)}"` : `"${content.comment.content.slice(0, 80)}"`;
-          }
-
-          lines.push(`### ${typeLabel}${detail ? `: ${detail}` : ""}`);
-          lines.push(`**By**: ${a.createdUser.name} | **At**: ${formatDateTime(a.created)} | ID: ${a.id}`);
-          lines.push("");
-        }
-
-        if (activities.length === count) {
-          lines.push(nextPageNotice("activities", order, activities[activities.length - 1].id));
-        }
-
-        return {
-          content: [{ type: "text", text: truncateIfNeeded(lines.join("\n"), ID_PAGING_HINT) }],
         };
       } catch (error) {
         return apiErrorResult(error);

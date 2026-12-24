@@ -2,9 +2,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { AxiosError } from "axios";
 import { z } from "zod";
 import { apiDelete, apiGet, apiPatch, apiPath, apiPost } from "../services/backlog-client.js";
+import { getStatusIdsExceptClosed, resolveAssigneeId } from "../services/issue-queries.js";
 import { apiErrorResult, errorResult, handleApiError } from "../utils/error-handler.js";
-import { formatDate, jsonOutput, textResult, truncateIfNeeded } from "../utils/formatters.js";
-import { formatIssue, formatIssueDetails } from "../utils/issue-formatter.js";
+import { jsonOutput, textResult, truncateIfNeeded } from "../utils/formatters.js";
+import { formatIssue, formatIssueDetails, formatIssueListItem } from "../utils/issue-formatter.js";
 import {
   attachmentIdSchema,
   customFieldsSchema,
@@ -34,6 +35,8 @@ export function registerIssueTools(server: McpServer): void {
 Args:
   - project_key (optional): Filter by project key string, e.g. "MYPROJ". The key is resolved to a project ID automatically.
   - status_id (optional): Filter by status ID — single number (e.g. 1) or array (e.g. [1,2]). Use backlog_get_project_config to get IDs.
+  - exclude_closed (optional): true to leave out closed issues. Works with custom statuses, so no status IDs are needed.
+  - assignee (optional): "me" (owner of the API key) or "unassigned"
   - assignee_id (optional): Filter by assignee user ID — single number or array.
   - issue_type_id (optional): Filter by issue type ID — single number or array. Use backlog_get_project_config to get IDs.
   - milestone_id (optional): Filter by milestone ID — single number or array. Use backlog_get_project_config to get IDs.
@@ -56,6 +59,14 @@ Args:
         status_id: numOrArray().describe(
           "Filter by status ID(s). Pass a single number (e.g. 1) or array (e.g. [1,2]). Use backlog_get_project_config to get valid IDs."
         ),
+        exclude_closed: z
+          .boolean()
+          .optional()
+          .describe("If true, leaves out issues with status Closed. Cannot be combined with status_id."),
+        assignee: z
+          .enum(["me", "unassigned"])
+          .optional()
+          .describe("'me' = owner of the API key, 'unassigned' = issues without an assignee"),
         assignee_id: numOrArray().describe(
           "Filter by assignee user ID(s). Pass a single number or array."
         ),
@@ -117,6 +128,8 @@ Args:
     async ({
       project_key,
       status_id,
+      exclude_closed,
+      assignee,
       assignee_id,
       issue_type_id,
       milestone_id,
@@ -133,7 +146,16 @@ Args:
       response_format,
     }) => {
       try {
+        if (exclude_closed && status_id !== undefined) {
+          return errorResult("Error: Use either exclude_closed or status_id, not both.");
+        }
+
         const params: Record<string, unknown> = { count: limit, offset, order };
+        const statusIds = exclude_closed ? await getStatusIdsExceptClosed(project_key) : toArray(status_id);
+        const assigneeIds = [
+          ...(toArray(assignee_id) ?? []),
+          ...(assignee ? [await resolveAssigneeId(assignee)] : []),
+        ];
 
         // Resolve project key → numeric project ID (Backlog issues API only accepts projectId[])
         if (project_key) {
@@ -142,8 +164,8 @@ Args:
         }
 
         // Normalize single value or array → indexed params (e.g. statusId[0], statusId[1])
-        toArray(status_id)?.forEach((id, i) => { params[`statusId[${i}]`] = id; });
-        toArray(assignee_id)?.forEach((id, i) => { params[`assigneeId[${i}]`] = id; });
+        statusIds?.forEach((id, i) => { params[`statusId[${i}]`] = id; });
+        assigneeIds.forEach((id, i) => { params[`assigneeId[${i}]`] = id; });
         toArray(issue_type_id)?.forEach((id, i) => { params[`issueTypeId[${i}]`] = id; });
         toArray(milestone_id)?.forEach((id, i) => { params[`milestoneId[${i}]`] = id; });
 
@@ -171,11 +193,7 @@ Args:
 
         const lines = [`# Issues (${issues.length} returned, offset: ${offset})`, ""];
         for (const issue of issues) {
-          lines.push(`### [${issue.issueKey}] ${issue.summary}`);
-          lines.push(
-            `Status: **${issue.status.name}** | Priority: ${issue.priority.name} | Assignee: ${issue.assignee?.name ?? "—"} | Due: ${formatDate(issue.dueDate)}`
-          );
-          lines.push("");
+          lines.push(formatIssueListItem(issue), "");
         }
 
         if (issues.length === limit) {

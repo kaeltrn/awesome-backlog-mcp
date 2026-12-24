@@ -70,6 +70,10 @@ export function shorten(text, maxLength) {
 export function formatSize(bytes) {
     return `${(bytes / 1024).toFixed(1)} KB`;
 }
+/** The calendar day where this server runs, as YYYY-MM-DD. */
+export function localDate(date = new Date()) {
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+}
 export function formatDate(dateStr) {
     if (!dateStr)
         return "—";

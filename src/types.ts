@@ -229,7 +229,8 @@ export interface BacklogActivity {
     summary?: string;
     description?: string;
     comment?: { id: number; content: string };
-    changes?: Array<{ field: string; new_value: string; old_value: string; type: string }>;
+    name?: string;
+    changes?: Array<{ field: string; field_text?: string; new_value: string; old_value: string; type: string }>;
     [key: string]: unknown;
   };
   notifications: unknown[];

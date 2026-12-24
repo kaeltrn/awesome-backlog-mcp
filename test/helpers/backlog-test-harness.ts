@@ -43,6 +43,11 @@ function findDocumentedParameters(request: RecordedRequest): string[] | undefine
 
 const apiError = (status: number, message: string): Reply => ({ status, body: { errors: [{ message, code: 7, moreInfo: "" }] } });
 
+/** The key belongs in the header: in a URL it would end up in access logs, and here it is an unknown parameter. */
+function rejectMissingKey(headers: http.IncomingHttpHeaders): Reply | undefined {
+  return headers["backlog-api-key"] === TEST_API_KEY ? undefined : apiError(401, "Authentication failure.");
+}
+
 /** Backlog answers 400 to any parameter it does not know, so a typo here must fail in tests as well. */
 function rejectUnknownParameter(request: RecordedRequest): Reply | undefined {
   const documented = findDocumentedParameters(request);
@@ -75,7 +80,6 @@ export async function startHarness() {
       const rawBody = Buffer.concat(chunks).toString("utf8");
       const contentType = req.headers["content-type"] ?? "";
       const query = Object.fromEntries(url.searchParams);
-      delete query.apiKey;
       const request: RecordedRequest = {
         method: req.method ?? "",
         path: url.pathname.replace(/^\/api\/v2/, ""),
@@ -88,6 +92,7 @@ export async function startHarness() {
 
       const fallback = defaultReplies.find(([method, path]) => method === request.method && path.test(request.path));
       const reply: Reply =
+        rejectMissingKey(req.headers) ??
         rejectUnknownParameter(request) ??
         custom.get(`${request.method} ${request.path}`)?.(request) ??
         (fallback ? { body: fallback[2] } : apiError(404, "No such resource."));
