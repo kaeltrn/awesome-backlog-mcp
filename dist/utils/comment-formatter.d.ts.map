@@ -1,0 +1,1 @@
+{"version":3,"file":"comment-formatter.d.ts","sourceRoot":"","sources":["../../src/utils/comment-formatter.ts"],"names":[],"mappings":"AAAA,OAAO,KAAK,EAAE,aAAa,EAAE,MAAM,aAAa,CAAC;AAuBjD,4GAA4G;AAC5G,wBAAgB,iBAAiB,CAAC,OAAO,EAAE;IACzC,OAAO,EAAE,MAAM,GAAG,IAAI,CAAC;IACvB,SAAS,EAAE,aAAa,EAAE,GAAG,IAAI,CAAC;CACnC,GAAG,MAAM,CAGT"}

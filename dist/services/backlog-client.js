@@ -9,32 +9,50 @@ function getEnv(key) {
     }
     return value;
 }
+/** Accepts an address copied from the browser, e.g. "https://space.backlog.com/dashboard". */
+export function normalizeHost(host) {
+    return host.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+}
 function createBacklogClient() {
-    const host = getEnv("BACKLOG_HOST");
-    const apiKey = getEnv("BACKLOG_API_KEY");
+    const host = normalizeHost(getEnv("BACKLOG_HOST"));
+    const apiKey = getEnv("BACKLOG_API_KEY").trim();
     const client = axios.create({
         baseURL: `https://${host}/api/v2`,
         timeout: 30000,
         adapter: "http", // Force Node.js http adapter — avoids "fetch failed" in axios 1.7+
+        maxRedirects: 0, // The API never redirects; following one would hand the key to another server
         httpAgent: new http.Agent({ keepAlive: true }),
         httpsAgent: new https.Agent({ keepAlive: true }),
         headers: {
             "Content-Type": "application/json",
             Accept: "application/json",
+            // Backlog also accepts the key as a URL parameter, but URLs end up in access logs
+            "Backlog-API-Key": apiKey,
         },
-    });
-    // Inject API key on every request
-    client.interceptors.request.use((config) => {
-        config.params = { ...config.params, apiKey };
-        return config;
     });
     return client;
 }
 export const backlogClient = createBacklogClient();
 /**
+ * Builds an API path and percent-encodes every inserted value.
+ * IDs and keys come from the model, so "../projects/X" must stay a key that does not exist
+ * instead of turning DELETE /issues/:key into DELETE /projects/X.
+ */
+export function apiPath(literals, ...values) {
+    return literals.reduce((path, literal, i) => {
+        const value = String(values[i - 1]);
+        // encodeURIComponent keeps dots, and a "." or ".." segment would still change the path
+        if (["", ".", ".."].includes(value.trim())) {
+            throw new Error(`Invalid ID or key: "${value}"`);
+        }
+        return path + encodeURIComponent(value) + literal;
+    });
+}
+/**
  * Backlog API write operations (POST/PATCH) require application/x-www-form-urlencoded,
  * NOT JSON — especially for dynamic keys like customField_xxx.
  * null values are sent as empty string (Backlog's way to clear a field).
+ * Lists are sent as key[0], key[1]…; an empty list is sent as "key[]=" to clear the field.
  */
 function toFormEncoded(data) {
     const params = new URLSearchParams();
@@ -43,6 +61,11 @@ function toFormEncoded(data) {
             continue;
         if (value === null) {
             params.append(key, "");
+        }
+        else if (Array.isArray(value)) {
+            if (value.length === 0)
+                params.append(`${key}[]`, "");
+            value.forEach((item, i) => params.append(`${key}[${i}]`, String(item)));
         }
         else {
             params.append(key, String(value));
@@ -53,6 +76,11 @@ function toFormEncoded(data) {
 export async function apiGet(path, params) {
     const response = await backlogClient.get(path, { params });
     return response.data;
+}
+/** Downloads a file; the JSON helpers above would corrupt binary content. */
+export async function apiDownload(path) {
+    const response = await backlogClient.get(path, { responseType: "arraybuffer" });
+    return Buffer.from(response.data);
 }
 export async function apiPost(path, data, params) {
     const response = await backlogClient.post(path, data ? toFormEncoded(data) : undefined, {

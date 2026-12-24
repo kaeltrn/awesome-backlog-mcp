@@ -1,8 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { apiGet } from "../services/backlog-client.js";
-import { handleApiError } from "../utils/error-handler.js";
-import { formatDateTime, jsonOutput, truncateIfNeeded } from "../utils/formatters.js";
+import { apiErrorResult } from "../utils/error-handler.js";
+import { formatDateTime, jsonOutput } from "../utils/formatters.js";
 import { ResponseFormat, type BacklogSpace } from "../types.js";
 
 export function registerSpaceTools(server: McpServer): void {
@@ -19,7 +19,7 @@ Returns:
 
 Args:
   - response_format: 'markdown' (default) or 'json'`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         response_format: z
           .nativeEnum(ResponseFormat)
           .default(ResponseFormat.MARKDOWN)
@@ -52,9 +52,9 @@ Args:
           `- **Updated**: ${formatDateTime(space.updated)}`,
         ].join("\n");
 
-        return { content: [{ type: "text", text: truncateIfNeeded(text) }] };
+        return { content: [{ type: "text", text }] };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );

@@ -1,8 +1,17 @@
 import { z } from "zod";
-import { apiGet } from "../services/backlog-client.js";
-import { handleApiError } from "../utils/error-handler.js";
+import { apiGet, apiPath } from "../services/backlog-client.js";
+import { apiErrorResult } from "../utils/error-handler.js";
 import { formatDateTime, jsonOutput, truncateIfNeeded } from "../utils/formatters.js";
 import { ResponseFormat } from "../types.js";
+const LIST_HINT = "Pass 'keyword' to find a user by name, or 'project_key' to list one project.";
+/** Ignores case and accents, so "son" finds "Sơn". */
+function normalizeForSearch(text) {
+    return text.normalize("NFD").replace(/\p{M}/gu, "").replace(/[đĐ]/g, "d").toLowerCase();
+}
+function matchesKeyword(user, keyword) {
+    const needle = normalizeForSearch(keyword);
+    return [user.name, user.userId, user.mailAddress].some((field) => field && normalizeForSearch(field).includes(needle));
+}
 function formatUser(user) {
     return [
         `## ${user.name} (ID: ${user.id})`,
@@ -23,7 +32,7 @@ Returns: id, userId, name, mailAddress, roleType, lastLoginTime
 
 Args:
   - response_format: 'markdown' (default) or 'json'`,
-        inputSchema: z.object({
+        inputSchema: z.strictObject({
             response_format: z
                 .nativeEnum(ResponseFormat)
                 .default(ResponseFormat.MARKDOWN)
@@ -51,7 +60,7 @@ Args:
             };
         }
         catch (error) {
-            return { content: [{ type: "text", text: handleApiError(error) }] };
+            return apiErrorResult(error);
         }
     });
     server.registerTool("backlog_get_users", {
@@ -63,10 +72,11 @@ Use this to find user IDs for issue assignment. When assigning issues, prefer pa
 Args:
   - user_id (optional): Numeric user ID to fetch a single user. Omit to list users.
   - project_key (optional): Project key (e.g. "MYPROJ") to list only users in that project. Cannot be combined with user_id.
+  - keyword (optional): Only users whose name, user ID or email contains this text (ignores case and accents)
   - response_format: 'markdown' (default) or 'json'
 
 Returns: id, userId, name, mailAddress, roleType, lastLoginTime`,
-        inputSchema: z.object({
+        inputSchema: z.strictObject({
             user_id: z
                 .number()
                 .int()
@@ -74,9 +84,13 @@ Returns: id, userId, name, mailAddress, roleType, lastLoginTime`,
                 .optional()
                 .describe("Numeric user ID to fetch a single user. Omit to list users."),
             project_key: z
-                .union([z.string(), z.number()])
+                .string()
                 .optional()
                 .describe("Project key (e.g. 'MYPROJ') or numeric ID to list only users in that project."),
+            keyword: z
+                .string()
+                .optional()
+                .describe("Only users whose name, user ID or email contains this text (ignores case and accents)."),
             response_format: z
                 .nativeEnum(ResponseFormat)
                 .default(ResponseFormat.MARKDOWN)
@@ -88,10 +102,10 @@ Returns: id, userId, name, mailAddress, roleType, lastLoginTime`,
             idempotentHint: true,
             openWorldHint: true,
         },
-    }, async ({ user_id, project_key, response_format }) => {
+    }, async ({ user_id, project_key, keyword, response_format }) => {
         try {
             if (user_id !== undefined) {
-                const user = await apiGet(`/users/${user_id}`);
+                const user = await apiGet(apiPath `/users/${user_id}`);
                 if (response_format === ResponseFormat.JSON) {
                     return { content: [{ type: "text", text: jsonOutput(user) }] };
                 }
@@ -100,11 +114,12 @@ Returns: id, userId, name, mailAddress, roleType, lastLoginTime`,
                 };
             }
             const endpoint = project_key
-                ? `/projects/${project_key}/users`
+                ? apiPath `/projects/${project_key}/users`
                 : "/users";
-            const users = await apiGet(endpoint);
+            const allUsers = await apiGet(endpoint);
+            const users = keyword ? allUsers.filter((user) => matchesKeyword(user, keyword)) : allUsers;
             if (response_format === ResponseFormat.JSON) {
-                return { content: [{ type: "text", text: jsonOutput(users) }] };
+                return { content: [{ type: "text", text: jsonOutput(users, LIST_HINT) }] };
             }
             const title = project_key
                 ? `# Users in project ${project_key} (${users.length})`
@@ -115,11 +130,11 @@ Returns: id, userId, name, mailAddress, roleType, lastLoginTime`,
                 lines.push("");
             }
             return {
-                content: [{ type: "text", text: truncateIfNeeded(lines.join("\n"), "users") }],
+                content: [{ type: "text", text: truncateIfNeeded(lines.join("\n"), LIST_HINT) }],
             };
         }
         catch (error) {
-            return { content: [{ type: "text", text: handleApiError(error) }] };
+            return apiErrorResult(error);
         }
     });
 }

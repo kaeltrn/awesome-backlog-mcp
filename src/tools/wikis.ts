@@ -1,11 +1,12 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { apiDelete, apiGet, apiPatch, apiPost } from "../services/backlog-client.js";
-import { handleApiError } from "../utils/error-handler.js";
+import { apiDelete, apiGet, apiPatch, apiPath, apiPost } from "../services/backlog-client.js";
+import { apiErrorResult, errorResult } from "../utils/error-handler.js";
 import { formatDateTime, jsonOutput, truncateIfNeeded } from "../utils/formatters.js";
+import { formatTextSection, windowJsonField } from "../utils/long-text-window.js";
 import { ResponseFormat, type BacklogWiki } from "../types.js";
 
-function formatWiki(wiki: BacklogWiki): string {
+function formatWiki(wiki: BacklogWiki, contentOffset = 0): string {
   const lines = [
     `## ${wiki.name} (ID: ${wiki.id})`,
     `- **Project ID**: ${wiki.projectId}`,
@@ -17,12 +18,19 @@ function formatWiki(wiki: BacklogWiki): string {
     lines.push(`- **Tags**: ${wiki.tags.map((t) => t.name).join(", ")}`);
   }
 
-  if (wiki.content) {
-    lines.push("", "### Content", "", wiki.content);
-  }
+  const details = lines.join("\n");
+  if (!wiki.content) return details;
 
-  return lines.join("\n");
+  const content = formatTextSection("Content", wiki.content, {
+    offset: contentOffset,
+    usedLength: details.length,
+    readTool: "backlog_get_wikis",
+    offsetParam: "content_offset",
+  });
+  return `${details}\n${content}`;
 }
+
+const LIST_HINT = "Pass 'keyword' to narrow the list.";
 
 export function registerWikiTools(server: McpServer): void {
   server.registerTool(
@@ -34,13 +42,14 @@ export function registerWikiTools(server: McpServer): void {
 Args:
   - project_id_or_key (required when listing): Project ID or key (e.g., "MYPROJ")
   - wiki_id (optional): Numeric wiki page ID. If provided, returns that single page with full content.
+  - content_offset (optional): Start position for reading the rest of a very long page (only with wiki_id)
   - keyword (optional): Filter pages by keyword (only when listing)
   - response_format: 'markdown' (default) or 'json'
 
 Returns:
   - List mode: id, name, projectId, tags, createdUser, created, updatedUser, updated
   - Single mode: Full page including content`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         project_id_or_key: z
           .string()
           .optional()
@@ -51,6 +60,12 @@ Returns:
           .positive()
           .optional()
           .describe("Numeric wiki page ID. If provided, returns that single page with full content."),
+        content_offset: z
+          .number()
+          .int()
+          .min(0)
+          .default(0)
+          .describe("Character position to continue reading a long page from (default 0)"),
         keyword: z
           .string()
           .optional()
@@ -67,31 +82,28 @@ Returns:
         openWorldHint: true,
       },
     },
-    async ({ project_id_or_key, wiki_id, keyword, response_format }) => {
+    async ({ project_id_or_key, wiki_id, content_offset, keyword, response_format }) => {
       try {
         if (wiki_id !== undefined) {
-          const wiki = await apiGet<BacklogWiki>(`/wikis/${wiki_id}`);
+          const wiki = await apiGet<BacklogWiki>(apiPath`/wikis/${wiki_id}`);
 
           if (response_format === ResponseFormat.JSON) {
-            return { content: [{ type: "text", text: jsonOutput(wiki) }] };
+            const data = windowJsonField(wiki, "content", content_offset);
+            return { content: [{ type: "text", text: jsonOutput(data) }] };
           }
 
           return {
             content: [
-              { type: "text", text: truncateIfNeeded(formatWiki(wiki)) },
+              {
+                type: "text",
+                text: truncateIfNeeded(formatWiki(wiki, content_offset), "Continue with 'content_offset'."),
+              },
             ],
           };
         }
 
         if (!project_id_or_key) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: "Error: Either project_id_or_key or wiki_id is required.",
-              },
-            ],
-          };
+          return errorResult("Error: Either project_id_or_key or wiki_id is required.");
         }
 
         const params: Record<string, unknown> = { projectIdOrKey: project_id_or_key };
@@ -100,7 +112,7 @@ Returns:
         const wikis = await apiGet<BacklogWiki[]>("/wikis", params);
 
         if (response_format === ResponseFormat.JSON) {
-          return { content: [{ type: "text", text: jsonOutput(wikis) }] };
+          return { content: [{ type: "text", text: jsonOutput(wikis, LIST_HINT) }] };
         }
 
         if (wikis.length === 0) {
@@ -121,11 +133,11 @@ Returns:
 
         return {
           content: [
-            { type: "text", text: truncateIfNeeded(lines.join("\n"), "wiki pages") },
+            { type: "text", text: truncateIfNeeded(lines.join("\n"), LIST_HINT) },
           ],
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );
@@ -142,7 +154,7 @@ Args:
   - content (required): Wiki page content (supports Markdown or BacklogWiki notation depending on project settings)
   - mail_notify (optional): If true, sends email notifications to project members (default false)
   - response_format: 'markdown' (default) or 'json'`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         project_id: z
           .number()
           .int()
@@ -181,7 +193,7 @@ Args:
         });
 
         if (response_format === ResponseFormat.JSON) {
-          return { content: [{ type: "text", text: jsonOutput(wiki) }] };
+          return { content: [{ type: "text", text: jsonOutput(windowJsonField(wiki, "content", 0)) }] };
         }
 
         return {
@@ -193,7 +205,7 @@ Args:
           ],
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );
@@ -207,10 +219,10 @@ Args:
 Args:
   - wiki_id (required): Numeric wiki page ID
   - name (optional): New page title
-  - content (optional): New page content
+  - content (optional): New page content. Replaces the whole page, so read a long page completely first.
   - mail_notify (optional): If true, sends email notifications to project members
   - response_format: 'markdown' (default) or 'json'`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         wiki_id: z
           .number()
           .int()
@@ -248,10 +260,10 @@ Args:
         if (content !== undefined) body["content"] = content;
         if (mail_notify !== undefined) body["mailNotify"] = mail_notify;
 
-        const wiki = await apiPatch<BacklogWiki>(`/wikis/${wiki_id}`, body);
+        const wiki = await apiPatch<BacklogWiki>(apiPath`/wikis/${wiki_id}`, body);
 
         if (response_format === ResponseFormat.JSON) {
-          return { content: [{ type: "text", text: jsonOutput(wiki) }] };
+          return { content: [{ type: "text", text: jsonOutput(windowJsonField(wiki, "content", 0)) }] };
         }
 
         return {
@@ -263,7 +275,7 @@ Args:
           ],
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );

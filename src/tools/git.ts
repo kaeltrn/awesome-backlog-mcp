@@ -1,8 +1,15 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { apiGet, apiPatch, apiPost } from "../services/backlog-client.js";
-import { handleApiError } from "../utils/error-handler.js";
-import { formatDateTime, jsonOutput, truncateIfNeeded } from "../utils/formatters.js";
+import { apiGet, apiPatch, apiPath, apiPost } from "../services/backlog-client.js";
+import { apiErrorResult } from "../utils/error-handler.js";
+import { formatCommentBody } from "../utils/comment-formatter.js";
+import {
+  formatDateTime,
+  ID_PAGING_HINT,
+  jsonOutput,
+  nextPageNotice,
+  truncateIfNeeded,
+} from "../utils/formatters.js";
 import { ResponseFormat, type BacklogPullRequest, type BacklogPullRequestComment, type BacklogRepository } from "../types.js";
 
 function formatRepo(repo: BacklogRepository): string {
@@ -20,7 +27,7 @@ function formatPRComment(comment: BacklogPullRequestComment): string {
     `### Comment #${comment.id}`,
     `**By**: ${comment.createdUser.name} | **Posted**: ${formatDateTime(comment.created)}`,
     "",
-    comment.content ?? "*(no content)*",
+    formatCommentBody(comment),
   ].join("\n");
 }
 
@@ -36,6 +43,8 @@ function formatPR(pr: BacklogPullRequest): string {
   ].join("\n");
 }
 
+const PR_PAGING_HINT = "Use a smaller 'limit', or continue with 'offset'.";
+
 export function registerGitTools(server: McpServer): void {
   server.registerTool(
     "backlog_get_git_repositories",
@@ -49,7 +58,7 @@ Args:
   - response_format: 'markdown' (default) or 'json'
 
 Returns: id, name, httpUrl, sshUrl, description, pushedAt`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         project_id_or_key: z
           .string()
           .describe("Project ID or key (e.g., 'MYPROJ')"),
@@ -73,7 +82,7 @@ Returns: id, name, httpUrl, sshUrl, description, pushedAt`,
       try {
         if (repo_id_or_name !== undefined) {
           const repo = await apiGet<BacklogRepository>(
-            `/projects/${project_id_or_key}/git/repositories/${repo_id_or_name}`
+            apiPath`/projects/${project_id_or_key}/git/repositories/${repo_id_or_name}`
           );
 
           if (response_format === ResponseFormat.JSON) {
@@ -86,7 +95,7 @@ Returns: id, name, httpUrl, sshUrl, description, pushedAt`,
         }
 
         const repos = await apiGet<BacklogRepository[]>(
-          `/projects/${project_id_or_key}/git/repositories`
+          apiPath`/projects/${project_id_or_key}/git/repositories`
         );
 
         if (response_format === ResponseFormat.JSON) {
@@ -101,11 +110,11 @@ Returns: id, name, httpUrl, sshUrl, description, pushedAt`,
 
         return {
           content: [
-            { type: "text", text: truncateIfNeeded(lines.join("\n"), "repositories") },
+            { type: "text", text: truncateIfNeeded(lines.join("\n"), "Pass 'repo_id_or_name' to get one repository.") },
           ],
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );
@@ -124,7 +133,7 @@ Args:
   - limit (optional): Max results (1-100, default 20)
   - offset (optional): Pagination offset (default 0)
   - response_format: 'markdown' (default) or 'json'`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         project_id_or_key: z
           .string()
           .describe("Project ID or key (e.g., 'MYPROJ')"),
@@ -176,7 +185,7 @@ Args:
       response_format,
     }) => {
       try {
-        const basePath = `/projects/${project_id_or_key}/git/repositories/${repo_id_or_name}/pullRequests`;
+        const basePath = apiPath`/projects/${project_id_or_key}/git/repositories/${repo_id_or_name}/pullRequests`;
 
         if (pr_number !== undefined) {
           const pr = await apiGet<BacklogPullRequest>(`${basePath}/${pr_number}`);
@@ -187,7 +196,7 @@ Args:
 
           return {
             content: [
-              { type: "text", text: truncateIfNeeded(formatPR(pr)) },
+              { type: "text", text: truncateIfNeeded(formatPR(pr), "The rest of the description is only available in Backlog.") },
             ],
           };
         }
@@ -202,7 +211,7 @@ Args:
         const prs = await apiGet<BacklogPullRequest[]>(basePath, params);
 
         if (response_format === ResponseFormat.JSON) {
-          return { content: [{ type: "text", text: jsonOutput(prs) }] };
+          return { content: [{ type: "text", text: jsonOutput(prs, PR_PAGING_HINT) }] };
         }
 
         if (prs.length === 0) {
@@ -222,11 +231,11 @@ Args:
 
         return {
           content: [
-            { type: "text", text: truncateIfNeeded(lines.join("\n"), "pull requests") },
+            { type: "text", text: truncateIfNeeded(lines.join("\n"), PR_PAGING_HINT) },
           ],
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );
@@ -247,7 +256,7 @@ Args:
   - assignee_id (optional): Assignee user ID
   - issue_id (optional): Related Backlog issue ID to link
   - response_format: 'markdown' (default) or 'json'`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         project_id_or_key: z
           .string()
           .describe("Project ID or key (e.g., 'MYPROJ')"),
@@ -310,7 +319,7 @@ Args:
         if (issue_id !== undefined) body["issueId"] = issue_id;
 
         const pr = await apiPost<BacklogPullRequest>(
-          `/projects/${project_id_or_key}/git/repositories/${repo_id_or_name}/pullRequests`,
+          apiPath`/projects/${project_id_or_key}/git/repositories/${repo_id_or_name}/pullRequests`,
           body
         );
 
@@ -327,7 +336,7 @@ Args:
           ],
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );
@@ -336,7 +345,7 @@ Args:
     "backlog_update_pull_request",
     {
       title: "Update Backlog Pull Request",
-      description: `Updates an existing pull request.
+      description: `Updates an existing pull request. Backlog's API cannot close or merge a pull request; that has to be done in Backlog.
 
 Args:
   - project_id_or_key (required): Project ID or key (e.g., "MYPROJ")
@@ -345,11 +354,10 @@ Args:
   - summary (optional): New PR title
   - description (optional): New PR description
   - assignee_id (optional): New assignee user ID. Pass null to unassign.
-  - status_id (optional): New status ID (1=Open, 2=Closed, 3=Merged)
   - issue_id (optional): Related Backlog issue numeric ID
   - comment (optional): Comment to add with this update
   - response_format: 'markdown' (default) or 'json'`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         project_id_or_key: z
           .string()
           .describe("Project ID or key (e.g., 'MYPROJ')"),
@@ -369,13 +377,6 @@ Args:
           .nullable()
           .optional()
           .describe("New assignee user ID. Pass null to unassign."),
-        status_id: z
-          .number()
-          .int()
-          .min(1)
-          .max(3)
-          .optional()
-          .describe("New status ID: 1=Open, 2=Closed, 3=Merged"),
         issue_id: z
           .number()
           .int()
@@ -405,7 +406,6 @@ Args:
       summary,
       description,
       assignee_id,
-      status_id,
       issue_id,
       comment,
       response_format,
@@ -415,12 +415,11 @@ Args:
         if (summary !== undefined) body["summary"] = summary;
         if (description !== undefined) body["description"] = description;
         if (assignee_id !== undefined) body["assigneeId"] = assignee_id;
-        if (status_id !== undefined) body["statusId"] = status_id;
         if (issue_id !== undefined) body["issueId"] = issue_id;
         if (comment !== undefined) body["comment"] = comment;
 
         const pr = await apiPatch<BacklogPullRequest>(
-          `/projects/${project_id_or_key}/git/repositories/${repo_id_or_name}/pullRequests/${pr_number}`,
+          apiPath`/projects/${project_id_or_key}/git/repositories/${repo_id_or_name}/pullRequests/${pr_number}`,
           body
         );
 
@@ -432,7 +431,7 @@ Args:
           content: [{ type: "text", text: `# Pull Request Updated\n\n${formatPR(pr)}` }],
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );
@@ -447,12 +446,12 @@ Args:
   - project_id_or_key (required): Project ID or key (e.g., "MYPROJ")
   - repo_id_or_name (required): Repository ID or name
   - pr_number (required): PR number
-  - count (optional): Max comments to return (1-200, default 20)
+  - count (optional): Max comments to return (1-100, default 20)
   - min_id (optional): Return comments with ID greater than this (pagination forward)
   - max_id (optional): Return comments with ID less than this (pagination backward)
   - order (optional): "asc" or "desc" (default "desc")
   - response_format: 'markdown' (default) or 'json'`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         project_id_or_key: z
           .string()
           .describe("Project ID or key (e.g., 'MYPROJ')"),
@@ -468,9 +467,9 @@ Args:
           .number()
           .int()
           .min(1)
-          .max(200)
+          .max(100)
           .default(20)
-          .describe("Max comments to return (1-200, default 20)"),
+          .describe("Max comments to return (1-100, default 20)"),
         min_id: z
           .number()
           .int()
@@ -506,12 +505,12 @@ Args:
         if (max_id !== undefined) params["maxId"] = max_id;
 
         const comments = await apiGet<BacklogPullRequestComment[]>(
-          `/projects/${project_id_or_key}/git/repositories/${repo_id_or_name}/pullRequests/${pr_number}/comments`,
+          apiPath`/projects/${project_id_or_key}/git/repositories/${repo_id_or_name}/pullRequests/${pr_number}/comments`,
           params
         );
 
         if (response_format === ResponseFormat.JSON) {
-          return { content: [{ type: "text", text: jsonOutput(comments) }] };
+          return { content: [{ type: "text", text: jsonOutput(comments, ID_PAGING_HINT) }] };
         }
 
         if (comments.length === 0) {
@@ -527,15 +526,14 @@ Args:
         ];
 
         if (comments.length === count) {
-          const lastId = comments[comments.length - 1].id;
-          lines.push(`> To see older comments, use max_id: ${lastId}`);
+          lines.push(nextPageNotice("comments", order, comments[comments.length - 1].id));
         }
 
         return {
-          content: [{ type: "text", text: truncateIfNeeded(lines.join("\n"), "comments") }],
+          content: [{ type: "text", text: truncateIfNeeded(lines.join("\n"), ID_PAGING_HINT) }],
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );
@@ -554,7 +552,7 @@ Args:
   - response_format: 'markdown' (default) or 'json'
 
 Returns: The created comment with ID, author, and timestamp`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         project_id_or_key: z
           .string()
           .describe("Project ID or key (e.g., 'MYPROJ')"),
@@ -585,7 +583,7 @@ Returns: The created comment with ID, author, and timestamp`,
     async ({ project_id_or_key, repo_id_or_name, pr_number, content, response_format }) => {
       try {
         const comment = await apiPost<BacklogPullRequestComment>(
-          `/projects/${project_id_or_key}/git/repositories/${repo_id_or_name}/pullRequests/${pr_number}/comments`,
+          apiPath`/projects/${project_id_or_key}/git/repositories/${repo_id_or_name}/pullRequests/${pr_number}/comments`,
           { content }
         );
 
@@ -597,7 +595,7 @@ Returns: The created comment with ID, author, and timestamp`,
           content: [{ type: "text", text: `# Comment Added\n\n${formatPRComment(comment)}` }],
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );
