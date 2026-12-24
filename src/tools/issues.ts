@@ -1,58 +1,28 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { AxiosError } from "axios";
 import { z } from "zod";
-import { apiDelete, apiGet, apiPatch, apiPost } from "../services/backlog-client.js";
-import { handleApiError } from "../utils/error-handler.js";
-import { formatDate, formatDateTime, jsonOutput, truncateIfNeeded } from "../utils/formatters.js";
+import { apiDelete, apiGet, apiPatch, apiPath, apiPost } from "../services/backlog-client.js";
+import { apiErrorResult, errorResult, handleApiError } from "../utils/error-handler.js";
+import { formatDate, jsonOutput, textResult, truncateIfNeeded } from "../utils/formatters.js";
+import { formatIssue, formatIssueDetails } from "../utils/issue-formatter.js";
+import {
+  attachmentIdSchema,
+  customFieldsSchema,
+  dateSchema,
+  issueSortSchema,
+  notifiedUserIdSchema,
+  numOrArray,
+} from "../utils/issue-input-schemas.js";
+import { warnAboutIgnoredIssueValues } from "../utils/ignored-value-warning.js";
+import { buildIssueBody, describeIssueChanges, toArray } from "../utils/issue-request-body.js";
+import { windowJsonField } from "../utils/long-text-window.js";
 import { ResponseFormat, type BacklogIssue, type BacklogProject } from "../types.js";
 
-// Accept single number OR array of numbers — AI often passes a single value
-const numOrArray = z
-  .union([z.number().int().positive(), z.array(z.number().int().positive())])
-  .optional();
+const SEARCH_PAGING_HINT = "Use a smaller 'limit', or continue with 'offset'.";
 
-function toArray(val: number | number[] | undefined): number[] | undefined {
-  if (val === undefined) return undefined;
-  return Array.isArray(val) ? val : [val];
-}
-
-function formatIssue(issue: BacklogIssue): string {
-  const lines = [
-    `## [${issue.issueKey}] ${issue.summary}`,
-    "",
-    `- **Status**: ${issue.status.name} (id: ${issue.status.id})`,
-    `- **Type**: ${issue.issueType.name}`,
-    `- **Priority**: ${issue.priority.name}`,
-    `- **Assignee**: ${issue.assignee ? `${issue.assignee.name} (id: ${issue.assignee.id})` : "Unassigned"}`,
-    `- **Created by**: ${issue.createdUser.name}`,
-    `- **Created**: ${formatDateTime(issue.created)}`,
-    `- **Updated**: ${formatDateTime(issue.updated)}`,
-    `- **Start Date**: ${formatDate(issue.startDate)}`,
-    `- **Due Date**: ${formatDate(issue.dueDate)}`,
-  ];
-
-  if (issue.category.length > 0) {
-    lines.push(`- **Categories**: ${issue.category.map((c) => c.name).join(", ")}`);
-  }
-  if (issue.versions.length > 0) {
-    lines.push(`- **Versions**: ${issue.versions.map((v) => v.name).join(", ")}`);
-  }
-  if (issue.milestone.length > 0) {
-    lines.push(`- **Milestones**: ${issue.milestone.map((m) => m.name).join(", ")}`);
-  }
-  if (issue.description) {
-    lines.push("", "### Description", "", issue.description);
-  }
-  if (issue.customFields.length > 0) {
-    lines.push("", "### Custom Fields");
-    for (const cf of issue.customFields) {
-      const val =
-        cf.value !== null && cf.value !== undefined ? String(cf.value) : "—";
-      lines.push(`- **${cf.name}**: ${val}`);
-    }
-  }
-
-  return lines.join("\n");
-}
+/** Backlog updates its keyword index with a delay; an empty result must not lead to a duplicate issue. */
+const KEYWORD_DELAY_NOTE =
+  "Note: issues created in the last minute may be missing here. Search without 'keyword' to include them.";
 
 export function registerIssueTools(server: McpServer): void {
   server.registerTool(
@@ -67,7 +37,7 @@ Args:
   - assignee_id (optional): Filter by assignee user ID — single number or array.
   - issue_type_id (optional): Filter by issue type ID — single number or array. Use backlog_get_project_config to get IDs.
   - milestone_id (optional): Filter by milestone ID — single number or array. Use backlog_get_project_config to get IDs.
-  - keyword (optional): Full-text search keyword
+  - keyword (optional): Full-text search keyword. New issues can take about a minute to show up in keyword searches.
   - updated_since (optional): Only issues updated on or after this date (YYYY-MM-DD)
   - updated_until (optional): Only issues updated on or before this date (YYYY-MM-DD)
   - due_date_since (optional): Only issues with due date on or after this date (YYYY-MM-DD)
@@ -75,45 +45,37 @@ Args:
   - count_only (optional): If true, returns only the count of matching issues
   - limit (optional): Max results (1-100, default 20)
   - offset (optional): Pagination offset (default 0)
-  - sort (optional): Sort field — "created", "updated", "dueDate", "status", "priority"
+  - sort (optional): Sort field — "created", "updated", "dueDate", "startDate", "status", "priority", "assignee"
   - order (optional): "asc" or "desc" (default "desc")
   - response_format: 'markdown' (default) or 'json'`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         project_key: z
           .string()
           .optional()
           .describe("Project key string (e.g., 'MYPROJ'). Auto-resolved to project ID."),
-        status_id: numOrArray.describe(
+        status_id: numOrArray().describe(
           "Filter by status ID(s). Pass a single number (e.g. 1) or array (e.g. [1,2]). Use backlog_get_project_config to get valid IDs."
         ),
-        assignee_id: numOrArray.describe(
+        assignee_id: numOrArray().describe(
           "Filter by assignee user ID(s). Pass a single number or array."
         ),
-        issue_type_id: numOrArray.describe(
+        issue_type_id: numOrArray().describe(
           "Filter by issue type ID(s). Pass a single number or array. Use backlog_get_project_config to get valid IDs."
         ),
-        milestone_id: numOrArray.describe(
+        milestone_id: numOrArray().describe(
           "Filter by milestone ID(s). Pass a single number or array. Use backlog_get_project_config to get valid IDs."
         ),
         keyword: z.string().optional().describe("Full-text search keyword"),
-        updated_since: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/)
+        updated_since: dateSchema()
           .optional()
           .describe("Only issues updated on or after this date (YYYY-MM-DD)"),
-        updated_until: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/)
+        updated_until: dateSchema()
           .optional()
           .describe("Only issues updated on or before this date (YYYY-MM-DD)"),
-        due_date_since: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/)
+        due_date_since: dateSchema()
           .optional()
           .describe("Only issues with due date on or after this date (YYYY-MM-DD)"),
-        due_date_until: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/)
+        due_date_until: dateSchema()
           .optional()
           .describe("Only issues with due date on or before this date (YYYY-MM-DD)"),
         count_only: z
@@ -133,10 +95,9 @@ Args:
           .min(0)
           .default(0)
           .describe("Pagination offset (default 0)"),
-        sort: z
-          .string()
+        sort: issueSortSchema()
           .optional()
-          .describe("Sort field: 'created', 'updated', 'dueDate', 'status', 'priority'"),
+          .describe("Sort field: 'created', 'updated', 'dueDate', 'startDate', 'status', 'priority', 'assignee'"),
         order: z
           .enum(["asc", "desc"])
           .default("desc")
@@ -176,7 +137,7 @@ Args:
 
         // Resolve project key → numeric project ID (Backlog issues API only accepts projectId[])
         if (project_key) {
-          const project = await apiGet<BacklogProject>(`/projects/${project_key}`);
+          const project = await apiGet<BacklogProject>(apiPath`/projects/${project_key}`);
           params["projectId[0]"] = project.id;
         }
 
@@ -195,19 +156,17 @@ Args:
 
         if (count_only) {
           const result = await apiGet<{ count: number }>("/issues/count", params);
-          return { content: [{ type: "text", text: `**Issue count**: ${result.count}` }] };
+          return textResult(`**Issue count**: ${result.count}`, keyword ? KEYWORD_DELAY_NOTE : undefined);
         }
 
         const issues = await apiGet<BacklogIssue[]>("/issues", params);
 
         if (response_format === ResponseFormat.JSON) {
-          return { content: [{ type: "text", text: jsonOutput(issues) }] };
+          return { content: [{ type: "text", text: jsonOutput(issues, SEARCH_PAGING_HINT) }] };
         }
 
         if (issues.length === 0) {
-          return {
-            content: [{ type: "text", text: "No issues found matching your criteria." }],
-          };
+          return textResult("No issues found matching your criteria.", keyword ? KEYWORD_DELAY_NOTE : undefined);
         }
 
         const lines = [`# Issues (${issues.length} returned, offset: ${offset})`, ""];
@@ -224,10 +183,10 @@ Args:
         }
 
         return {
-          content: [{ type: "text", text: truncateIfNeeded(lines.join("\n"), "issues") }],
+          content: [{ type: "text", text: truncateIfNeeded(lines.join("\n"), SEARCH_PAGING_HINT) }],
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );
@@ -236,18 +195,25 @@ Args:
     "backlog_get_issue",
     {
       title: "Get Backlog Issue",
-      description: `Returns full details of a single issue including description, status, assignee, custom fields, and attachments.
+      description: `Returns full details of a single issue including description, status, assignee, parent issue, hours, custom fields, and attachments.
 
 Args:
   - issue_key (required): Issue ID (number) or issue key (e.g., "MYPROJ-123", "ATMA_MYKOMON-456")
+  - description_offset (optional): Start position for reading the rest of a very long description
   - response_format: 'markdown' (default) or 'json'
 
 Returns: Full issue with all fields including customFields array`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         issue_key: z
           .string()
           .min(1)
           .describe("Issue ID (number) or key (e.g., 'MYPROJ-123', 'ATMA_MYKOMON-456')"),
+        description_offset: z
+          .number()
+          .int()
+          .min(0)
+          .default(0)
+          .describe("Character position to continue reading a long description from (default 0)"),
         response_format: z
           .nativeEnum(ResponseFormat)
           .default(ResponseFormat.MARKDOWN)
@@ -260,21 +226,28 @@ Returns: Full issue with all fields including customFields array`,
         openWorldHint: true,
       },
     },
-    async ({ issue_key, response_format }) => {
+    async ({ issue_key, description_offset, response_format }) => {
       try {
-        const issue = await apiGet<BacklogIssue>(`/issues/${issue_key}`);
+        const issue = await apiGet<BacklogIssue>(apiPath`/issues/${issue_key}`);
 
         if (response_format === ResponseFormat.JSON) {
-          return { content: [{ type: "text", text: jsonOutput(issue) }] };
+          const data = windowJsonField(issue, "description", description_offset);
+          return { content: [{ type: "text", text: jsonOutput(data) }] };
         }
 
         return {
           content: [
-            { type: "text", text: truncateIfNeeded(formatIssue(issue)) },
+            {
+              type: "text",
+              text: truncateIfNeeded(
+                formatIssue(issue, description_offset),
+                "Continue with 'description_offset'."
+              ),
+            },
           ],
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );
@@ -295,6 +268,7 @@ Args:
   - description (optional): Issue body/description
   - status_id (optional): Status ID (from backlog_get_project_config)
   - assignee_id (optional): Assignee user ID
+  - parent_issue_id (optional): Numeric ID of the parent issue, to create a subtask
   - category_id (optional): Category ID(s) array
   - version_id (optional): Version ID(s) array
   - milestone_id (optional): Milestone ID(s) array
@@ -302,8 +276,10 @@ Args:
   - due_date (optional): Due date in "YYYY-MM-DD" format
   - estimated_hours (optional): Estimated hours
   - custom_fields (optional): Array of { id, value } for custom fields
+  - attachment_id (optional): ID(s) from backlog_upload_attachment
+  - notified_user_id (optional): User ID(s) to notify
   - response_format: 'markdown' (default) or 'json'`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         project_id: z.number().int().positive().describe("Numeric project ID"),
         summary: z.string().min(1).describe("Issue title/summary"),
         issue_type_id: z
@@ -322,13 +298,19 @@ Args:
           .int()
           .positive()
           .optional()
-          .describe("Status ID (from backlog_get_project_config)"),
+          .describe("Status ID (from backlog_get_project_config). Set right after creation, because Backlog always creates issues in the default status."),
         assignee_id: z
           .number()
           .int()
           .positive()
           .optional()
           .describe("Assignee user ID"),
+        parent_issue_id: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Numeric ID (not key) of the parent issue, to create a subtask"),
         category_id: z
           .array(z.number().int().positive())
           .optional()
@@ -341,14 +323,10 @@ Args:
           .array(z.number().int().positive())
           .optional()
           .describe("Milestone ID(s)"),
-        start_date: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/)
+        start_date: dateSchema()
           .optional()
           .describe("Start date in YYYY-MM-DD format"),
-        due_date: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/)
+        due_date: dateSchema()
           .optional()
           .describe("Due date in YYYY-MM-DD format"),
         estimated_hours: z
@@ -356,15 +334,11 @@ Args:
           .positive()
           .optional()
           .describe("Estimated hours"),
-        custom_fields: z
-          .array(
-            z.object({
-              id: z.number().int().positive().describe("Custom field ID"),
-              value: z.unknown().describe("Custom field value"),
-            })
-          )
-          .optional()
-          .describe("Custom field values: [{ id, value }]. Use backlog_get_project_config to get valid field IDs and list options."),
+        custom_fields: customFieldsSchema().describe(
+          "Custom field values: [{ id, value }]. Use backlog_get_project_config to get valid field IDs and list options."
+        ),
+        attachment_id: attachmentIdSchema(),
+        notified_user_id: notifiedUserIdSchema(),
         response_format: z
           .nativeEnum(ResponseFormat)
           .default(ResponseFormat.MARKDOWN)
@@ -377,75 +351,37 @@ Args:
         openWorldHint: true,
       },
     },
-    async ({
-      project_id,
-      summary,
-      issue_type_id,
-      priority_id,
-      description,
-      status_id,
-      assignee_id,
-      category_id,
-      version_id,
-      milestone_id,
-      start_date,
-      due_date,
-      estimated_hours,
-      custom_fields,
-      response_format,
-    }) => {
+    async ({ project_id, status_id, response_format, ...fields }) => {
       try {
-        const body: Record<string, unknown> = {
-          projectId: project_id,
-          summary,
-          issueTypeId: issue_type_id,
-          priorityId: priority_id,
-        };
+        // On create an empty list simply means "none"; only an update needs it to clear a field
+        const body = Object.fromEntries(
+          Object.entries(buildIssueBody(fields)).filter(
+            ([, value]) => !Array.isArray(value) || value.length > 0
+          )
+        );
+        let issue = await apiPost<BacklogIssue>("/issues", { projectId: project_id, ...body });
 
-        if (description !== undefined) body["description"] = description;
-        if (status_id !== undefined) body["statusId"] = status_id;
-        if (assignee_id !== undefined) body["assigneeId"] = assignee_id;
-        if (start_date !== undefined) body["startDate"] = start_date;
-        if (due_date !== undefined) body["dueDate"] = due_date;
-        if (estimated_hours !== undefined) body["estimatedHours"] = estimated_hours;
-
-        if (category_id?.length) {
-          category_id.forEach((id, i) => {
-            body[`categoryId[${i}]`] = id;
-          });
-        }
-        if (version_id?.length) {
-          version_id.forEach((id, i) => {
-            body[`versionId[${i}]`] = id;
-          });
-        }
-        if (milestone_id?.length) {
-          milestone_id.forEach((id, i) => {
-            body[`milestoneId[${i}]`] = id;
-          });
-        }
-        if (custom_fields?.length) {
-          custom_fields.forEach((cf) => {
-            body[`customField_${cf.id}`] = cf.value;
-          });
+        // The create endpoint has no status parameter, so another status needs a follow-up update.
+        // The issue exists by now: a failure here must not look like a failed create, or it gets created twice.
+        let statusWarning: string | undefined;
+        if (status_id !== undefined && issue.status.id !== status_id) {
+          try {
+            issue = await apiPatch<BacklogIssue>(apiPath`/issues/${issue.issueKey}`, { statusId: status_id });
+          } catch (error) {
+            statusWarning =
+              `WARNING: ${issue.issueKey} was created, but its status could not be set to id ${status_id}. ` +
+              `Do not create it again. ${handleApiError(error)}`;
+          }
         }
 
-        const issue = await apiPost<BacklogIssue>("/issues", body);
+        const text =
+          response_format === ResponseFormat.JSON
+            ? jsonOutput(windowJsonField(issue, "description", 0))
+            : `# Issue Created\n\n${formatIssue(issue)}`;
 
-        if (response_format === ResponseFormat.JSON) {
-          return { content: [{ type: "text", text: jsonOutput(issue) }] };
-        }
-
-        return {
-          content: [
-            {
-              type: "text",
-              text: `# Issue Created\n\n${formatIssue(issue)}`,
-            },
-          ],
-        };
+        return textResult(text, warnAboutIgnoredIssueValues(fields, issue), statusWarning);
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );
@@ -474,18 +410,21 @@ Args:
   - assignee_id (optional): New assignee user ID. Pass null to unassign.
   - issue_type_id (optional): New issue type ID
   - priority_id (optional): New priority ID
-  - resolution_id (optional): Resolution ID (use when closing/resolving an issue)
-  - category_id (optional): New category ID(s)
-  - version_id (optional): New version ID(s)
-  - milestone_id (optional): New milestone ID(s)
-  - start_date (optional): New start date in "YYYY-MM-DD"
-  - due_date (optional): New due date in "YYYY-MM-DD"
-  - estimated_hours (optional): New estimated hours
-  - actual_hours (optional): Actual hours spent
+  - resolution_id (optional): Resolution ID (use when closing/resolving an issue; 0 = Fixed). Pass null to clear.
+  - parent_issue_id (optional): Numeric ID of the new parent issue. Pass null to detach.
+  - category_id (optional): Category ID(s), replacing the current ones. Pass [] to clear.
+  - version_id (optional): Version ID(s), replacing the current ones. Pass [] to clear.
+  - milestone_id (optional): Milestone ID(s), replacing the current ones. Pass [] to clear.
+  - start_date (optional): New start date in "YYYY-MM-DD". Pass null to clear.
+  - due_date (optional): New due date in "YYYY-MM-DD". Pass null to clear.
+  - estimated_hours (optional): New estimated hours. Pass null to clear.
+  - actual_hours (optional): Actual hours spent. Pass null to clear.
   - custom_fields (optional): Array of { id, value } for custom fields to update
+  - attachment_id (optional): ID(s) from backlog_upload_attachment to add to the issue
+  - notified_user_id (optional): User ID(s) to notify about this update
   - comment (optional): Comment to add with this update
   - response_format: 'markdown' (default) or 'json'`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         issue_key: z
           .string()
           .min(1)
@@ -526,50 +465,52 @@ Args:
         resolution_id: z
           .number()
           .int()
-          .positive()
+          .min(0) // Backlog's "Fixed" resolution has ID 0
+          .nullable()
           .optional()
-          .describe("Resolution ID (use when closing/resolving an issue)"),
+          .describe("Resolution ID (use when closing/resolving an issue; 0 = Fixed). Pass null to clear."),
+        parent_issue_id: z
+          .number()
+          .int()
+          .positive()
+          .nullable()
+          .optional()
+          .describe("Numeric ID (not key) of the new parent issue. Pass null to detach."),
         category_id: z
           .array(z.number().int().positive())
           .optional()
-          .describe("New category ID(s)"),
+          .describe("New category ID(s). Pass [] to clear."),
         version_id: z
           .array(z.number().int().positive())
           .optional()
-          .describe("New version ID(s)"),
+          .describe("New version ID(s). Pass [] to clear."),
         milestone_id: z
           .array(z.number().int().positive())
           .optional()
-          .describe("New milestone ID(s)"),
-        start_date: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .describe("New milestone ID(s). Pass [] to clear."),
+        start_date: dateSchema()
+          .nullable()
           .optional()
-          .describe("New start date in YYYY-MM-DD format"),
-        due_date: z
-          .string()
-          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .describe("New start date in YYYY-MM-DD format. Pass null to clear."),
+        due_date: dateSchema()
+          .nullable()
           .optional()
-          .describe("New due date in YYYY-MM-DD format"),
+          .describe("New due date in YYYY-MM-DD format. Pass null to clear."),
         estimated_hours: z
           .number()
           .positive()
+          .nullable()
           .optional()
-          .describe("New estimated hours"),
+          .describe("New estimated hours. Pass null to clear."),
         actual_hours: z
           .number()
           .min(0)
+          .nullable()
           .optional()
-          .describe("Actual hours spent"),
-        custom_fields: z
-          .array(
-            z.object({
-              id: z.number().int().positive().describe("Custom field ID"),
-              value: z.unknown().describe("New value for the custom field"),
-            })
-          )
-          .optional()
-          .describe("Custom field values to update: [{ id, value }]"),
+          .describe("Actual hours spent. Pass null to clear."),
+        custom_fields: customFieldsSchema().describe("Custom field values to update: [{ id, value }]"),
+        attachment_id: attachmentIdSchema(),
+        notified_user_id: notifiedUserIdSchema(),
         comment: z
           .string()
           .optional()
@@ -586,92 +527,24 @@ Args:
         openWorldHint: true,
       },
     },
-    async ({
-      issue_key,
-      preview,
-      summary,
-      description,
-      status_id,
-      assignee_id,
-      issue_type_id,
-      priority_id,
-      resolution_id,
-      category_id,
-      version_id,
-      milestone_id,
-      start_date,
-      due_date,
-      estimated_hours,
-      actual_hours,
-      custom_fields,
-      comment,
-      response_format,
-    }) => {
+    async ({ issue_key, preview, response_format, ...changes }) => {
       try {
-        // Always fetch current issue for preview, or when status is changing
-        const current = await apiGet<BacklogIssue>(`/issues/${issue_key}`);
+        const path = apiPath`/issues/${issue_key}`;
 
         if (preview) {
+          const current = await apiGet<BacklogIssue>(path);
+          const changeLines = describeIssueChanges(changes);
           const lines = [
             `# Preview: Changes to [${current.issueKey}] ${current.summary}`,
             "",
             "> ⚠️ No changes applied yet. Confirm the details below, then call again with preview: false.",
             "",
             "## Current State",
-            `- **Status**: ${current.status.name} (id: ${current.status.id})`,
-            `- **Assignee**: ${current.assignee ? `${current.assignee.name} (id: ${current.assignee.id})` : "Unassigned"}`,
-            `- **Type**: ${current.issueType.name}`,
-            `- **Priority**: ${current.priority.name}`,
-            `- **Due Date**: ${formatDate(current.dueDate)}`,
-            `- **Estimated Hours**: ${current.estimatedHours ?? "—"}`,
-            `- **Actual Hours**: ${current.actualHours ?? "—"}`,
+            ...formatIssueDetails(current),
+            "",
+            "## Proposed Changes",
+            ...(changeLines.length > 0 ? changeLines : ["*(no changes specified)*"]),
           ];
-
-          if (current.customFields.length > 0) {
-            lines.push("", "### Custom Fields (current)");
-            for (const cf of current.customFields) {
-              lines.push(`- **${cf.name}**: ${cf.value !== null && cf.value !== undefined ? String(cf.value) : "—"}`);
-            }
-          }
-
-          lines.push("", "## Proposed Changes");
-
-          const changes: string[] = [];
-          if (status_id !== undefined)
-            changes.push(`- **Status** → id: ${status_id} *(check name via backlog_get_project_config)*`);
-          if (assignee_id !== undefined)
-            changes.push(`- **Assignee** → ${assignee_id === null ? "Unassigned" : `user id: ${assignee_id}`}`);
-          if (summary !== undefined)
-            changes.push(`- **Summary** → "${summary}"`);
-          if (description !== undefined)
-            changes.push(`- **Description** → (updated)`);
-          if (issue_type_id !== undefined)
-            changes.push(`- **Issue Type** → id: ${issue_type_id}`);
-          if (priority_id !== undefined)
-            changes.push(`- **Priority** → id: ${priority_id}`);
-          if (resolution_id !== undefined)
-            changes.push(`- **Resolution** → id: ${resolution_id}`);
-          if (due_date !== undefined)
-            changes.push(`- **Due Date** → ${due_date}`);
-          if (start_date !== undefined)
-            changes.push(`- **Start Date** → ${start_date}`);
-          if (estimated_hours !== undefined)
-            changes.push(`- **Estimated Hours** → ${estimated_hours}`);
-          if (actual_hours !== undefined)
-            changes.push(`- **Actual Hours** → ${actual_hours}`);
-          if (comment !== undefined)
-            changes.push(`- **Comment** → "${comment}"`);
-          if (custom_fields?.length) {
-            for (const cf of custom_fields) {
-              changes.push(`- **Custom Field id:${cf.id}** → ${String(cf.value)}`);
-            }
-          }
-
-          if (changes.length === 0) {
-            lines.push("*(no changes specified)*");
-          } else {
-            lines.push(...changes);
-          }
 
           lines.push(
             "",
@@ -687,46 +560,18 @@ Args:
           };
         }
 
-        // Apply the update
-        const body: Record<string, unknown> = {};
+        // The updated issue lists old and new files together, so count the old ones first
+        const attachmentsBefore =
+          changes.attachment_id === undefined ? 0 : (await apiGet<BacklogIssue>(path)).attachments.length;
+        const updated = await apiPatch<BacklogIssue>(path, buildIssueBody(changes));
+        const text =
+          response_format === ResponseFormat.JSON
+            ? jsonOutput(windowJsonField(updated, "description", 0))
+            : `# Issue Updated\n\n${formatIssue(updated)}`;
 
-        if (summary !== undefined) body["summary"] = summary;
-        if (description !== undefined) body["description"] = description;
-        if (status_id !== undefined) body["statusId"] = status_id;
-        if (assignee_id !== undefined) body["assigneeId"] = assignee_id;
-        if (issue_type_id !== undefined) body["issueTypeId"] = issue_type_id;
-        if (priority_id !== undefined) body["priorityId"] = priority_id;
-        if (resolution_id !== undefined) body["resolutionId"] = resolution_id;
-        if (start_date !== undefined) body["startDate"] = start_date;
-        if (due_date !== undefined) body["dueDate"] = due_date;
-        if (estimated_hours !== undefined) body["estimatedHours"] = estimated_hours;
-        if (actual_hours !== undefined) body["actualHours"] = actual_hours;
-        if (comment !== undefined) body["comment"] = comment;
-
-        if (category_id?.length) {
-          category_id.forEach((id, i) => { body[`categoryId[${i}]`] = id; });
-        }
-        if (version_id?.length) {
-          version_id.forEach((id, i) => { body[`versionId[${i}]`] = id; });
-        }
-        if (milestone_id?.length) {
-          milestone_id.forEach((id, i) => { body[`milestoneId[${i}]`] = id; });
-        }
-        if (custom_fields?.length) {
-          custom_fields.forEach((cf) => { body[`customField_${cf.id}`] = cf.value; });
-        }
-
-        const updated = await apiPatch<BacklogIssue>(`/issues/${issue_key}`, body);
-
-        if (response_format === ResponseFormat.JSON) {
-          return { content: [{ type: "text", text: jsonOutput(updated) }] };
-        }
-
-        return {
-          content: [{ type: "text", text: `# Issue Updated\n\n${formatIssue(updated)}` }],
-        };
+        return textResult(text, warnAboutIgnoredIssueValues(changes, updated, attachmentsBefore));
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );
@@ -741,7 +586,7 @@ Args:
   - issue_key (required): Issue ID or key (e.g., "MYPROJ-123")
 
 Returns: The deleted issue's key and summary as confirmation.`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         issue_key: z
           .string()
           .min(1)
@@ -756,7 +601,7 @@ Returns: The deleted issue's key and summary as confirmation.`,
     },
     async ({ issue_key }) => {
       try {
-        const issue = await apiDelete<BacklogIssue>(`/issues/${issue_key}`);
+        const issue = await apiDelete<BacklogIssue>(apiPath`/issues/${issue_key}`);
         return {
           content: [
             {
@@ -766,7 +611,13 @@ Returns: The deleted issue's key and summary as confirmation.`,
           ],
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        // Backlog refuses this without giving a reason
+        if (error instanceof AxiosError && error.response?.status === 400) {
+          return errorResult(
+            `Error: ${issue_key} was not deleted. An issue that still has subtasks cannot be deleted; delete or detach them first.`
+          );
+        }
+        return apiErrorResult(error);
       }
     }
   );

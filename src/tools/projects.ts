@@ -1,8 +1,15 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { apiGet } from "../services/backlog-client.js";
-import { handleApiError } from "../utils/error-handler.js";
-import { formatDateTime, jsonOutput, truncateIfNeeded } from "../utils/formatters.js";
+import { apiGet, apiPath } from "../services/backlog-client.js";
+import { ACTIVITY_TYPE_LABELS } from "../utils/activity-type-labels.js";
+import { apiErrorResult, handleApiError } from "../utils/error-handler.js";
+import {
+  formatDateTime,
+  ID_PAGING_HINT,
+  jsonOutput,
+  nextPageNotice,
+  truncateIfNeeded,
+} from "../utils/formatters.js";
 import {
   ResponseFormat,
   type BacklogActivity,
@@ -15,6 +22,38 @@ import {
   type BacklogStatus,
   type BacklogVersion,
 } from "../types.js";
+
+const CUSTOM_FIELD_TYPE_LABELS: Record<number, string> = {
+  1: "Text", 2: "Sentence", 3: "Number", 4: "Date",
+  5: "Single list", 6: "Multiple list", 7: "Checkbox", 8: "Radio",
+};
+
+interface ConfigSection<T> {
+  items: T[];
+  error?: string;
+}
+
+/** A section that fails (e.g. a feature the space's plan does not include) must not hide the others. */
+async function loadSection<T>(request: Promise<T[]>): Promise<ConfigSection<T>> {
+  try {
+    return { items: await request };
+  } catch (error) {
+    return { items: [], error: handleApiError(error) };
+  }
+}
+
+function formatSection<T>(title: string, section: ConfigSection<T>, formatItem: (item: T) => string): string[] {
+  const lines = section.error ? [`*(not available — ${section.error})*`] : section.items.map(formatItem);
+  return [`## ${title}`, ...lines, ""];
+}
+
+function formatCustomField(field: BacklogCustomField): string {
+  const type = CUSTOM_FIELD_TYPE_LABELS[field.typeId] ?? `type ${field.typeId}`;
+  return [
+    `- **${field.name}** (id: ${field.id}, type: ${type}, required: ${field.required})`,
+    ...(field.items ?? []).map((item) => `  - ${item.name} (id: ${item.id})`),
+  ].join("\n");
+}
 
 export function registerProjectTools(server: McpServer): void {
   server.registerTool(
@@ -31,7 +70,7 @@ Args:
   - response_format: 'markdown' (default) or 'json'
 
 Returns: id, projectKey, name, archived, textFormattingRule`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         project_key: z
           .string()
           .optional()
@@ -56,7 +95,7 @@ Returns: id, projectKey, name, archived, textFormattingRule`,
       try {
         if (project_key !== undefined) {
           const project = await apiGet<BacklogProject>(
-            `/projects/${project_key}`
+            apiPath`/projects/${project_key}`
           );
 
           if (response_format === ResponseFormat.JSON) {
@@ -94,11 +133,11 @@ Returns: id, projectKey, name, archived, textFormattingRule`,
 
         return {
           content: [
-            { type: "text", text: truncateIfNeeded(lines.join("\n"), "projects") },
+            { type: "text", text: truncateIfNeeded(lines.join("\n"), "Pass 'project_key' to get one project.") },
           ],
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );
@@ -107,7 +146,7 @@ Returns: id, projectKey, name, archived, textFormattingRule`,
     "backlog_get_project_config",
     {
       title: "Get Backlog Project Configuration",
-      description: `Returns all project configuration in one call: statuses, issue types, priorities, resolutions, categories, versions/milestones, and custom fields.
+      description: `Returns all project configuration in one call: numeric project ID, text format, statuses, issue types, priorities, resolutions, categories, versions/milestones, and custom fields.
 
 Use this to discover valid IDs before creating or updating issues.
 
@@ -115,9 +154,11 @@ Args:
   - project_key (required): Project key string (e.g., "MYPROJ") or numeric project ID
   - response_format: 'markdown' (default) or 'json'
 
-Returns: { statuses, priorities, resolutions, issueTypes, categories, versions, customFields }
-  - customFields includes: id, name, typeId, required, items (for list-type fields)`,
-      inputSchema: z.object({
+Returns: { project, statuses, priorities, resolutions, issueTypes, categories, versions, customFields }
+  - project includes: id (needed by backlog_create_issue), projectKey, name, textFormattingRule, subtaskingEnabled
+  - customFields includes: id, name, typeId, required, items (for list-type fields)
+  - unavailable: sections that could not be loaded, with the reason`,
+      inputSchema: z.strictObject({
         project_key: z
           .string()
           .describe("Project key string (e.g., 'MYPROJ') or numeric project ID"),
@@ -135,77 +176,61 @@ Returns: { statuses, priorities, resolutions, issueTypes, categories, versions, 
     },
     async ({ project_key, response_format }) => {
       try {
-        const key = project_key;
-
-        const [statuses, priorities, resolutions, issueTypes, categories, versions, customFields] =
+        const [project, statuses, priorities, resolutions, issueTypes, categories, versions, customFields] =
           await Promise.all([
-            apiGet<BacklogStatus[]>(`/projects/${key}/statuses`),
-            apiGet<BacklogPriority[]>("/priorities"),
-            apiGet<BacklogResolution[]>("/resolutions"),
-            apiGet<BacklogIssueType[]>(`/projects/${key}/issueTypes`),
-            apiGet<BacklogCategory[]>(`/projects/${key}/categories`),
-            apiGet<BacklogVersion[]>(`/projects/${key}/versions`),
-            apiGet<BacklogCustomField[]>(`/projects/${key}/customFields`),
+            // Not wrapped: if the project itself fails, the key is wrong or not accessible
+            apiGet<BacklogProject>(apiPath`/projects/${project_key}`),
+            loadSection(apiGet<BacklogStatus[]>(apiPath`/projects/${project_key}/statuses`)),
+            loadSection(apiGet<BacklogPriority[]>("/priorities")),
+            loadSection(apiGet<BacklogResolution[]>("/resolutions")),
+            loadSection(apiGet<BacklogIssueType[]>(apiPath`/projects/${project_key}/issueTypes`)),
+            loadSection(apiGet<BacklogCategory[]>(apiPath`/projects/${project_key}/categories`)),
+            loadSection(apiGet<BacklogVersion[]>(apiPath`/projects/${project_key}/versions`)),
+            loadSection(apiGet<BacklogCustomField[]>(apiPath`/projects/${project_key}/customFields`)),
           ]);
 
-        const config = {
-          statuses,
-          priorities,
-          resolutions,
-          issueTypes,
-          categories,
-          versions,
-          customFields,
-        };
-
         if (response_format === ResponseFormat.JSON) {
+          const { id, projectKey, name, textFormattingRule, subtaskingEnabled } = project;
+          const sections = { statuses, priorities, resolutions, issueTypes, categories, versions, customFields };
+          const failed = Object.entries(sections).filter(([, section]) => section.error);
+          const config = {
+            project: { id, projectKey, name, textFormattingRule, subtaskingEnabled },
+            ...Object.fromEntries(Object.entries(sections).map(([key, section]) => [key, section.items])),
+            ...(failed.length > 0 && {
+              unavailable: Object.fromEntries(failed.map(([key, section]) => [key, section.error])),
+            }),
+          };
           return { content: [{ type: "text", text: jsonOutput(config) }] };
         }
 
-        const lines = [`# Project Config: ${key}`, ""];
-
-        lines.push("## Statuses");
-        for (const s of statuses) lines.push(`- **${s.name}** (id: ${s.id})`);
-        lines.push("");
-
-        lines.push("## Issue Types");
-        for (const t of issueTypes) lines.push(`- **${t.name}** (id: ${t.id})`);
-        lines.push("");
-
-        lines.push("## Priorities");
-        for (const p of priorities) lines.push(`- **${p.name}** (id: ${p.id})`);
-        lines.push("");
-
-        lines.push("## Resolutions");
-        for (const r of resolutions) lines.push(`- **${r.name}** (id: ${r.id})`);
-        lines.push("");
-
-        lines.push("## Categories");
-        for (const c of categories) lines.push(`- **${c.name}** (id: ${c.id})`);
-        lines.push("");
-
-        lines.push("## Versions / Milestones");
-        for (const v of versions)
-          lines.push(`- **${v.name}** (id: ${v.id}) archived: ${v.archived}`);
-        lines.push("");
-
-        lines.push("## Custom Fields");
-        for (const cf of customFields) {
-          lines.push(`- **${cf.name}** (id: ${cf.id}, typeId: ${cf.typeId}, required: ${cf.required})`);
-          if (cf.items && cf.items.length > 0) {
-            for (const item of cf.items) {
-              lines.push(`  - ${item.name} (id: ${item.id})`);
-            }
-          }
-        }
+        const lines = [
+          `# Project Config: ${project.name} [${project.projectKey}]`,
+          "",
+          `- **Project ID**: ${project.id}`,
+          `- **Text Format**: ${project.textFormattingRule}`,
+          `- **Subtasking**: ${project.subtaskingEnabled}`,
+          "",
+          ...formatSection("Statuses", statuses, (s) => `- **${s.name}** (id: ${s.id})`),
+          ...formatSection("Issue Types", issueTypes, (t) => `- **${t.name}** (id: ${t.id})`),
+          ...formatSection("Priorities", priorities, (p) => `- **${p.name}** (id: ${p.id})`),
+          ...formatSection("Resolutions", resolutions, (r) => `- **${r.name}** (id: ${r.id})`),
+          ...formatSection("Categories", categories, (c) => `- **${c.name}** (id: ${c.id})`),
+          ...formatSection("Custom Fields", customFields, formatCustomField),
+          // Last, because old projects collect enough milestones to push other sections out
+          ...formatSection(
+            "Versions / Milestones",
+            versions,
+            (v) => `- **${v.name}** (id: ${v.id}) archived: ${v.archived}`
+          ),
+        ];
 
         return {
           content: [
-            { type: "text", text: truncateIfNeeded(lines.join("\n"), "config") },
+            { type: "text", text: truncateIfNeeded(lines.join("\n"), "The remaining milestones are only visible in Backlog.") },
           ],
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );
@@ -223,7 +248,10 @@ Activity type IDs:
   5=Wiki created, 6=Wiki updated, 7=Wiki deleted
   12=Git pushed, 13=Git repository created
   14=Issue bulk-updated, 15=Project joined, 16=Project left
-  18=PR created, 19=PR updated, 20=PR commented, 21=PR merged
+  18=PR created, 19=PR updated, 20=PR commented, 21=PR deleted
+  22=Milestone created, 23=Milestone updated, 24=Milestone deleted
+  36=Document created, 39=Document updated, 40=Document commented
+  47=Issues bulk-created, 50=Related issue added, 51=Related issue removed
 
 Args:
   - project_key (required): Project key string (e.g., "MYPROJ") or numeric project ID
@@ -233,7 +261,7 @@ Args:
   - max_id (optional): Return activities with ID less than this (pagination backward)
   - order (optional): "asc" or "desc" (default "desc" = newest first)
   - response_format: 'markdown' (default) or 'json'`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         project_key: z
           .string()
           .describe("Project key string (e.g., 'MYPROJ') or numeric project ID"),
@@ -290,12 +318,12 @@ Args:
         typeIds?.forEach((id, i) => { params[`activityTypeId[${i}]`] = id; });
 
         const activities = await apiGet<BacklogActivity[]>(
-          `/projects/${project_key}/activities`,
+          apiPath`/projects/${project_key}/activities`,
           params
         );
 
         if (response_format === ResponseFormat.JSON) {
-          return { content: [{ type: "text", text: jsonOutput(activities) }] };
+          return { content: [{ type: "text", text: jsonOutput(activities, ID_PAGING_HINT) }] };
         }
 
         if (activities.length === 0) {
@@ -304,27 +332,21 @@ Args:
           };
         }
 
-        const activityTypeLabel: Record<number, string> = {
-          1: "Issue created", 2: "Issue updated", 3: "Issue commented", 4: "Issue deleted",
-          5: "Wiki created", 6: "Wiki updated", 7: "Wiki deleted",
-          8: "File added", 9: "File updated", 10: "File deleted",
-          11: "SVN committed", 12: "Git pushed", 13: "Git repo created",
-          14: "Issues bulk-updated", 15: "Member joined", 16: "Member left",
-          17: "Notification", 18: "PR created", 19: "PR updated", 20: "PR commented",
-          21: "PR merged",
-        };
-
         const lines = [`# Project Activities: ${project_key} (${activities.length} returned)`, ""];
 
         for (const a of activities) {
-          const typeLabel = activityTypeLabel[a.type] ?? `Type ${a.type}`;
+          const typeLabel = ACTIVITY_TYPE_LABELS[a.type] ?? `Type ${a.type}`;
           const content = a.content;
           let detail = "";
 
           if (content.summary) {
-            detail = content.key_id
-              ? `[${project_key}-${content.key_id}] ${content.summary}`
-              : content.summary;
+            // project_key may be a numeric ID, which would not form a valid issue key
+            const reference = content.key_id
+              ? `[${a.project.projectKey}-${content.key_id}] `
+              : content.number
+              ? `#${content.number} `
+              : "";
+            detail = `${reference}${content.summary}`;
           } else if (content.name) {
             detail = String(content.name);
           }
@@ -339,15 +361,14 @@ Args:
         }
 
         if (activities.length === count) {
-          const lastId = activities[activities.length - 1].id;
-          lines.push(`> To see older activities, use max_id: ${lastId}`);
+          lines.push(nextPageNotice("activities", order, activities[activities.length - 1].id));
         }
 
         return {
-          content: [{ type: "text", text: truncateIfNeeded(lines.join("\n"), "activities") }],
+          content: [{ type: "text", text: truncateIfNeeded(lines.join("\n"), ID_PAGING_HINT) }],
         };
       } catch (error) {
-        return { content: [{ type: "text", text: handleApiError(error) }] };
+        return apiErrorResult(error);
       }
     }
   );

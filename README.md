@@ -4,10 +4,11 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for the
 
 ## Features
 
-- **23 tools** carefully designed for AI tool-selection accuracy
+- **29 tools** carefully designed for AI tool-selection accuracy
 - Covers the full Backlog workflow: issues, comments, wikis, git, notifications
 - Smart `preview` mode before applying status changes — AI confirms assignee and fields with you first
-- Custom field support on issue create/update
+- Custom fields, subtasks, attachments and user notifications on issue create/update
+- Unknown arguments are rejected, so a mistyped option is never silently ignored
 - Pagination and response truncation for large result sets
 - Both `markdown` and `json` response formats
 
@@ -94,13 +95,14 @@ Restart Claude Desktop after saving.
 |---|---|
 | `backlog_get_space` | Get space information (name, timezone, language) |
 | `backlog_get_myself` | Get the authenticated user's profile |
-| `backlog_get_users` | List all space users or users in a specific project |
+| `backlog_get_users` | List all space users or users in a specific project, optionally filtered by name |
 
 ### Projects
 | Tool | Description |
 |---|---|
 | `backlog_get_projects` | List all projects or get a single project |
-| `backlog_get_project_config` | Get all project config in one call: statuses, issue types, priorities, categories, versions, custom fields |
+| `backlog_get_project_config` | Get all project config in one call: project ID, statuses, issue types, priorities, categories, versions, custom fields |
+| `backlog_get_project_activities` | Get the recent activity log of a project |
 
 ### Issues
 | Tool | Description |
@@ -114,7 +116,7 @@ Restart Claude Desktop after saving.
 ### Comments
 | Tool | Description |
 |---|---|
-| `backlog_get_comments` | List comments on an issue |
+| `backlog_get_comments` | List comments on an issue, including status and other field changes |
 | `backlog_add_comment` | Add a comment to an issue |
 | `backlog_update_comment` | Update a comment |
 | `backlog_delete_comment` | Delete a comment |
@@ -132,17 +134,22 @@ Restart Claude Desktop after saving.
 | `backlog_get_git_repositories` | List git repositories in a project |
 | `backlog_get_pull_requests` | List pull requests or get a single PR |
 | `backlog_add_pull_request` | Create a pull request |
+| `backlog_update_pull_request` | Update a pull request |
+| `backlog_get_pull_request_comments` | List comments on a pull request |
+| `backlog_add_pull_request_comment` | Add a comment to a pull request |
 
 ### Notifications
 | Tool | Description |
 |---|---|
 | `backlog_get_notifications` | List notifications or get unread count |
-| `backlog_mark_notification_as_read` | Mark one or all notifications as read |
+| `backlog_mark_notification_as_read` | Mark one notification as read, or reset the unread counter |
 
 ### Attachments
 | Tool | Description |
 |---|---|
-| `backlog_upload_attachment` | Upload a file; returns an attachment ID for use in issue create/update |
+| `backlog_get_issue_attachments` | List the attachments of an issue |
+| `backlog_download_attachment` | Download an attachment to a temporary folder and return its path |
+| `backlog_upload_attachment` | Upload a file; returns an attachment ID for use in issue create/update and comments |
 
 ## Usage Examples
 
@@ -181,6 +188,9 @@ npm install
 
 # Build
 npm run build
+
+# Test (runs against a local stand-in for the Backlog API, no account needed)
+npm test
 
 # Dev mode (auto-reload)
 npm run dev

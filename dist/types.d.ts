@@ -96,7 +96,7 @@ export interface BacklogIssue {
     issueType: BacklogIssueType;
     summary: string;
     description: string | null;
-    resolutions: BacklogResolution | null;
+    resolution: BacklogResolution | null;
     priority: BacklogPriority;
     status: BacklogStatus;
     assignee: BacklogUser | null;
@@ -117,10 +117,15 @@ export interface BacklogIssue {
     sharedFiles: unknown[];
     stars: unknown[];
 }
+export interface BacklogChange {
+    field: string;
+    newValue: string | null;
+    originalValue: string | null;
+}
 export interface BacklogComment {
     id: number;
     content: string | null;
-    changeLog: unknown[] | null;
+    changeLog: BacklogChange[] | null;
     createdUser: BacklogUser;
     created: string;
     updated: string;
@@ -193,7 +198,7 @@ export interface BacklogPullRequest {
 export interface BacklogPullRequestComment {
     id: number;
     content: string | null;
-    changeLog: unknown[] | null;
+    changeLog: BacklogChange[] | null;
     createdUser: BacklogUser;
     created: string;
     updated: string;
@@ -207,6 +212,7 @@ export interface BacklogActivity {
     content: {
         id?: number;
         key_id?: number;
+        number?: number;
         summary?: string;
         description?: string;
         comment?: {
@@ -227,13 +233,17 @@ export interface BacklogActivity {
 }
 export interface BacklogNotification {
     id: number;
+    /** Seen in the notification list; stays false only until the list is opened. */
     alreadyRead: boolean;
+    /** The issue, comment or pull request itself was opened. */
+    resourceAlreadyRead: boolean;
     reason: number;
-    user: BacklogUser;
+    sender: BacklogUser | null;
     project: BacklogProject;
     issue: BacklogIssue | null;
     comment: BacklogComment | null;
-    notification: unknown | null;
+    pullRequest: BacklogPullRequest | null;
+    pullRequestComment: BacklogPullRequestComment | null;
     created: string;
 }
 export interface BacklogSpace {
